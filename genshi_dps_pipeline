@@ -1,0 +1,87 @@
+import pandas as pd
+#1. Raw Character Table (Messy strings & percentage text)
+raw_characters = pd.DataFrame({
+    'char_id': ['C01', 'C02', 'C03', 'C04'],
+    'char_name': [' raiden ', 'XIANGLING', 'xingqiu', 'Bennett '],
+    'base_atk': [337, 225, 202, 191],
+    'crit_rate': ['68.5%', '62.0%', '55.0%', '25.0%'],
+    'crit_dmg': ['145.0%', '130.0%', '115.0%', '60.0%'],
+    'weapon_id': ['W01', 'W02', 'W03', 'W04']
+})
+
+# 2. Raw Weapon Table
+raw_weapons = pd.DataFrame({
+    'weapon_id': ['W01', 'W02', 'W03', 'W04'],
+    'weapon_name': ['Engulfing Lightning', 'The Catch', 'Sacrificial Sword', 'Aquila Favonia'],
+    'weapon_atk': [608, 510, 454, 674],
+    'dmg_bonus_pct': ['32.0%', '32.0%', '0.0%', '0.0%']
+})
+
+# 3. Combat Rotation Log (Timestamps in European format + talent multipliers + reactions)
+raw_combat_log = pd.DataFrame({
+    'hit_id': range(1, 9),
+    'timestamp': [
+        '26.11.2026 18:00:01', '26.11.2026 18:00:03', '26.11.2026 18:00:05',
+        '26.11.2026 18:00:07', '26.11.2026 18:00:09', '26.11.2026 18:00:11',
+        '26.11.2026 18:00:14', '26.11.2026 18:00:17'
+    ],
+    'char_name': ['Bennett', 'Xingqiu', 'Xiangling', 'Raiden', 'Xiangling', 'Xingqiu', 'Raiden', 'Xiangling'],
+    'skill': ['Burst', 'Burst', 'Burst', 'Burst_Slash', 'Burst', 'Skill', 'Charged_Atk', 'Burst'],
+    'talent_mult': [4.20, 1.15, 2.38, 7.21, 2.38, 3.40, 2.85, 2.38],
+    'reaction_mult': [1.0, 1.0, 1.5, 1.0, 1.5, 1.0, 1.0, 1.5]  # 1.5 = Vaporize
+})
+def cleaners(df):
+    df['char_name']=df['char_name'].str.lower().str.strip().str.title()
+    return df
+def percentage_converter(df):
+    df['crit_rate']=(df['crit_rate'].str.strip('%').astype(float))/100
+    df['crit_dmg']=(df['crit_dmg'].str.strip('%').astype(float))/100
+    return df
+def time_conversion(df):
+    df['timestamp']= pd.to_datetime(df['timestamp'],dayfirst=True)
+    return df
+raw_characters= percentage_converter(raw_characters)
+raw_combat_log= time_conversion(raw_combat_log)
+raw_weapons['dmg_bonus_pct']= (raw_weapons['dmg_bonus_pct'].str.strip('%').astype(float))/100
+def build_combat_df(df):
+   
+    table_1=cleaners(raw_combat_log)
+    table_2=cleaners(raw_characters)
+
+    table_3= pd.merge (table_1,table_2,
+                      right_on='char_name',
+                      left_on='char_name',
+                      how='left')
+    table_4= pd.merge (table_3,df,
+                       right_on='weapon_id',
+                       left_on='weapon_id',
+                       how='left')
+    return table_4
+   
+def calculate_expected_damage(df):
+   df['total_atk']=df['weapon_atk']+df['base_atk']+900
+   df['avg_crit_mult']= 1+(df['crit_rate']*df['crit_dmg'])
+   #$$\text{expected\_dmg} = \text{total\_atk} \times \text{talent\_mult} \times (1 + \text{dmg\_bonus\_pct}) \times \text{avg\_crit\_mult} \times \text{reaction\_mult}$$
+   df['expected_dmg']=df['total_atk']*df['talent_mult']*(1+df['dmg_bonus_pct'])*df['avg_crit_mult']*df['reaction_mult']
+   return df
+big_table=calculate_expected_damage(build_combat_df(raw_weapons))
+def generate_summary_table(df):
+    #df['total_time']=df['timestamp'].max() - df['timestamp'].min()
+    duration = (df['timestamp'].max() - df['timestamp'].min()).total_seconds()
+    summary=(
+        df.groupby('char_name')
+        .agg(
+            total_damage=('expected_dmg','sum'),
+            avg_hit=('expected_dmg','mean'),
+            hits=('expected_dmg','count'),
+
+        )
+        .reset_index()
+        .sort_values(by='total_damage',ascending=False)
+        .reset_index(drop=True)
+    )
+    #summary['dps']=summary['total_damage']/df['total_time']
+    summary['dps'] = (summary['total_damage'] / duration).round(1) if duration > 0 else 0
+    summary['team_share_pct'] = (summary['total_damage'] / summary['total_damage'].sum() * 100).round(1)
+    return summary
+print(generate_summary_table(big_table))
